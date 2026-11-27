@@ -4,7 +4,7 @@
     lean-review 42 --repo owner/name --post
 """
 
-import argparse, pathlib, shutil, subprocess, sys, tempfile
+import argparse, json, os, pathlib, shutil, subprocess, sys, tempfile
 
 from . import config, engine, post, render, reviewers, state, statements, workspace
 from .verdict import has_new_contest, newest_reply_id, overall_label, posts_review_thread, state_of
@@ -32,14 +32,27 @@ def parse_args(argv):
     ap.add_argument("--full-checks", type=int, metavar="N",
                     help="most main statements given the full per-statement review (default: "
                          "the profile's; the rest get the cheaper variant review)")
-    ap.add_argument("--reviewer", help="comma-separated subset of claude,codex "
-                                       "(default: every installed one)")
+    ap.add_argument("--reviewer", help="comma-separated subset of claude,codex,custom "
+                                       "(default: every installed one of claude,codex)")
     ap.add_argument("--claude-model", default=reviewers.DEFAULT_MODELS["claude"])
     ap.add_argument("--codex-model", default=reviewers.DEFAULT_MODELS["codex"])
+    ap.add_argument("--custom-cmd", help="command for --reviewer custom (prompt on stdin, "
+                                         "answer on stdout)")
+    ap.add_argument("--custom-model", default=reviewers.DEFAULT_MODELS["custom"],
+                    help="model id passed via LEAN_REVIEW_MODEL for --reviewer custom")
+    ap.add_argument("--custom-env", help="comma-separated env var names to forward to "
+                                         "--custom-cmd (in addition to the clean-room env)")
     ap.add_argument("--no-mathlib", action="store_true", help="skip the Mathlib source checkout")
+    ap.add_argument("--mathlib-dir", metavar="PATH",
+                    help="reuse local --mathlib-dir if it matches the "
+                         "lake-manifest.json version in the PR's base commit")
     ap.add_argument("--no-sources", action="store_true",
                     help="do not fetch the sources the PR cites (on by default in the "
                          "formal-conjectures profile)")
+    ap.add_argument("--work-dir", metavar="PATH",
+                    help="create the temporary workspace inside PATH instead of the system temp dir")
+    ap.add_argument("--json-out", metavar="PATH",
+                    help="write the structured review report as JSON to PATH")
     halting = ap.add_mutually_exclusive_group()
     halting.add_argument("--halt", action="store_true",
                          help="stop at the first rubric that blocks (default in scoreboard mode)")
@@ -57,19 +70,47 @@ def parse_args(argv):
     return ap.parse_args(argv)
 
 
-def pick_providers(arg):
-    have = reviewers.available()
-    wanted = [p.strip() for p in arg.split(",") if p.strip()] if arg else list(reviewers.PROVIDERS)
+def pick_providers(arg, *, custom_cmd=None, custom_env=None):
+    wanted = [p.strip() for p in arg.split(",") if p.strip()] if arg else list(reviewers.AUTO_PROVIDERS)
     unknown = set(wanted) - set(reviewers.PROVIDERS)
     if unknown:
         die(f"unknown reviewer(s): {', '.join(sorted(unknown))}")
+    if custom_cmd and "custom" not in wanted:
+        die("--custom-cmd requires --reviewer custom")
+    if custom_env and "custom" not in wanted:
+        die("--custom-env requires --reviewer custom")
+    if "custom" in wanted and not custom_cmd:
+        die("--reviewer custom requires --custom-cmd")
+    have = list(reviewers.available()) + (["custom"] if custom_cmd else [])
     chosen = [p for p in wanted if p in have]
     if not chosen:
-        die("no reviewer CLI found on PATH: install and log into `claude` (Claude Code) or `codex`")
+        die("no reviewer CLI found on PATH: install and log into `claude` (Claude Code) or `codex`"
+            " (or pass --reviewer custom --custom-cmd …)")
     missing = [p for p in wanted if p not in have]
     if arg and missing:
         die(f"requested reviewer(s) not on PATH: {', '.join(missing)}")
     return chosen
+
+
+def write_json_report(path, payload):
+    """Write `payload` atomically as UTF-8 JSON to `path`, creating parent directories."""
+    target = pathlib.Path(path).expanduser()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    # Write the json first to a tmp file and then rename it to target.
+    # This prevents another process from reading a half-written, unparseable JSON
+    # while the file is still being written.
+    fd, tmp = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+        os.replace(tmp, target)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def load_config(a, repo, base):
@@ -188,8 +229,14 @@ def main(argv=None):
     for tool in ("git", "gh"):
         if not shutil.which(tool):
             die(f"`{tool}` not found on PATH")
-    providers = pick_providers(a.reviewer)
-    models = {"claude": a.claude_model, "codex": a.codex_model}
+    providers = pick_providers(a.reviewer, custom_cmd=a.custom_cmd, custom_env=a.custom_env)
+    models = {"claude": a.claude_model, "codex": a.codex_model, "custom": a.custom_model}
+    customData = None
+    if "custom" in providers:
+        try:
+            customData = reviewers.custom_reviewer(a.custom_cmd, a.custom_env)
+        except ValueError as e:
+            die(str(e))
     repo = a.repo
     if not repo:
         r = subprocess.run(["gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"],
@@ -199,7 +246,15 @@ def main(argv=None):
             die("not inside a GitHub repository; pass --repo owner/name")
     reviewers.sweep_rev_homes()
 
-    work = pathlib.Path(tempfile.mkdtemp(prefix="lean-review-"))
+    work_parent = None
+    if a.work_dir:
+        try:
+            wp = pathlib.Path(a.work_dir).expanduser()
+            wp.mkdir(parents=True, exist_ok=True)
+            work_parent = str(wp)
+        except OSError as e:
+            die(f"could not create --work-dir {a.work_dir}: {e}")
+    work = pathlib.Path(tempfile.mkdtemp(prefix="lean-review-", dir=work_parent))
     try:
         try:
             head, base = workspace.pr_refs(repo, a.pr)
@@ -212,7 +267,7 @@ def main(argv=None):
               f"{', '.join(providers)}", file=sys.stderr)
         try:
             ws = workspace.build(repo, a.pr, work, mathlib=cfg.mathlib, ci_check=cfg.ci_check,
-                                 sources=cfg.sources)
+                                 sources=cfg.sources, mathlib_dir=a.mathlib_dir)
         except RuntimeError as e:
             die(str(e))
         if not cfg.source_root:
@@ -225,6 +280,12 @@ def main(argv=None):
         if not units:
             print("lean-review: no selected rubric applies to this PR; nothing to review",
                   file=sys.stderr)
+            if a.json_out:
+                try:
+                    write_json_report(a.json_out,
+                                      render.render_json_report([], {}, ws, cfg, "none", targets={}))
+                except OSError as e:
+                    die(f"could not write --json-out {a.json_out}: {e}")
             return 0
         if targets:
             workspace.build_blind(ws, ws.changed_decls)
@@ -254,7 +315,8 @@ def main(argv=None):
         try:
             ran, halted = engine.run_queue(cfg, ws, queue, providers, models, state_map, context,
                                            digest=digest, version=version, replies=replies,
-                                           halt=should_halt(a, cfg), targets=targets)
+                                           halt=should_halt(a, cfg), targets=targets,
+                                           custom=customData)
         except engine.ProvidersDown as e:
             print(f"lean-review: {e}; nothing posted", file=sys.stderr)
             return PROVIDERS_DOWN_EXIT
@@ -265,6 +327,12 @@ def main(argv=None):
             state_map[r]["last_reply_seen"] = newest_reply_id(state_map[r])
 
         overall = overall_label([state_of(state_map.get(r), ws.head) for r in units], halted)
+        if a.json_out:
+            try:
+                write_json_report(a.json_out, render.render_json_report(
+                    units, state_map, ws, cfg, overall, halted=halted, targets=targets))
+            except OSError as e:
+                die(f"could not write --json-out {a.json_out}: {e}")
         if cfg.mode == "core":
             body, comments = render.render_core_review(units, state_map, ws, overall)
             print(body)

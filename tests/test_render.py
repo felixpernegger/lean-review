@@ -99,3 +99,40 @@ def test_scores_render_in_thread_and_scoreboard_and_persist(ws):
     assert "| 6/10 | 10/10 |" in body and "| — | — |" in body
     _, loaded = load_board([{"id": 1, "user": {"login": "me"}, "body": body}], "me")
     assert (loaded["reuse"]["confidence"], loaded["reuse"]["importance"]) == (6, 10)
+
+
+def test_json_report_schema_and_contents(ws):
+    from lean_review.config import Config
+    from lean_review.sources import Source
+    from lean_review.statements import Decl
+    d = Decl(kind="theorem", short="erdos_406", name="Erdos406.erdos_406", start=10, end=20,
+             code="theorem erdos_406 (n : ℕ) : n - 1 = 0 := by sorry",
+             category="research open", question="yes/no", path="FC/406.lean",
+             status="new", role="main")
+    ws.changed_decls = [d]
+    ws.sources = [Source("erdos", "406", "FC/406.lean", files=[".lean-review-sources/erdos-406.txt"])]
+    cfg = Config(profile="formal-conjectures", mode="core")
+    state_map = {
+        "faithfulness:erdos_406": {
+            "verdict": "block", "confidence": 9, "importance": 10, "provider": "custom",
+            "model": "m", "duration_s": 12.5, "attempts": 1, "summary": "truncates at 0",
+            "findings": [{"file": "FC/406.lean", "line": 10, "issue": "bad", "fix": "guard"}],
+            "stages": {"literal-reading": {"readings": [{"name": d.name, "reading": "R"}]}},
+        },
+        "reuse": {"verdict": "approve", "confidence": 8, "importance": 5, "provider": "custom",
+                  "model": "m", "summary": "clean", "findings": []},
+    }
+    report = render.render_json_report(
+        ["faithfulness:erdos_406", "reuse"], state_map, ws, cfg, "blocked",
+        targets={"faithfulness:erdos_406": [d]})
+    roundtrip = json.loads(json.dumps(report))
+    assert roundtrip["schema_version"] == 1 and roundtrip["overall"] == "blocked"
+    assert roundtrip["profile"] == "formal-conjectures"
+    assert roundtrip["changed_declarations"][0]["name"] == "Erdos406.erdos_406"
+    assert any("subtraction" in h for h in roundtrip["changed_declarations"][0]["junk_hints"])
+    assert roundtrip["sources"][0]["ident"] == "406"
+    f_res = roundtrip["results"]["faithfulness:erdos_406"]
+    assert f_res["label"] == "faithfulness · erdos_406" and f_res["targets"] == ["Erdos406.erdos_406"]
+    assert f_res["stages"]["literal-reading"]["readings"][0]["reading"] == "R"
+    assert f_res["confidence"] == 9 and f_res["importance"] == 10
+    assert roundtrip["results"]["reuse"]["importance"] is None
