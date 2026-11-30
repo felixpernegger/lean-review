@@ -4,7 +4,7 @@ the scoreboard-mode board, per-rubric threads and contest replies."""
 import datetime, json, re
 
 from . import __version__
-from .statements import unit_label
+from .statements import junk_hints, unit_label
 from .verdict import newest_reply_id, score, state_of
 
 REVIEW_MARKER = "<!--lean-review:review-->"
@@ -197,3 +197,71 @@ def render_scoreboard(rubrics, state_map, ws, overall, persisted):
                          ts=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                          state=persisted)]
     return "\n".join(lines)
+
+
+def render_json_report(units, state_map, ws, cfg, overall, *, halted=None, targets=None):
+    """Structured machine-readable review report for `--json-out`."""
+    results = {}
+    for u in units:
+        cf = state_map.get(u) or {}
+        entry = {
+            "rubric": u,
+            "label": unit_label(u),
+            "verdict": cf.get("verdict") or "pending",
+            "confidence": score(cf.get("confidence")),
+            "importance": None if cf.get("verdict") == "approve" else score(cf.get("importance")),
+            "provider": cf.get("provider"),
+            "model": cf.get("model"),
+            "duration_s": cf.get("duration_s"),
+            "attempts": cf.get("attempts"),
+            "error_kind": cf.get("error_kind"),
+            "summary": cf.get("summary") or "",
+            "findings": cf.get("findings") or [],
+        }
+        if targets and u in targets:
+            entry["targets"] = [d.name for d in targets[u]]
+        if cf.get("stages"):
+            entry["stages"] = cf["stages"]
+        results[u] = entry
+    return {
+        "schema_version": 1,
+        "version": __version__,
+        "repo": ws.repo,
+        "pr": ws.pr,
+        "head_sha": ws.head,
+        "base_sha": ws.base,
+        "merge_base_sha": ws.merge_base,
+        "profile": cfg.profile or "default",
+        "mode": cfg.mode,
+        "overall": overall,
+        "halted_at": halted,
+        "units": list(units),
+        "changed_declarations": [
+            {
+                "name": d.name,
+                "short": d.short,
+                "kind": d.kind,
+                "path": d.path,
+                "start": d.start,
+                "end": d.end,
+                "role": d.role,
+                "status": d.status,
+                "category": d.category,
+                "question": d.question,
+                "junk_hints": junk_hints(d.code),
+            }
+            for d in (ws.changed_decls or [])
+        ],
+        "sources": [
+            {
+                "kind": s.kind,
+                "ident": s.ident,
+                "url": s.url,
+                "cited": s.cited,
+                "files": list(s.files),
+                "error": s.error,
+            }
+            for s in (ws.sources or [])
+        ] if ws.sources is not None else [],
+        "results": results,
+    }

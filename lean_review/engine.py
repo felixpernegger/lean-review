@@ -1,6 +1,6 @@
 """Run the selected rubrics against a workspace, one at a time."""
 
-import json, random, secrets, sys, time
+import functools, json, random, secrets, sys, time
 
 from . import reviewers, statements
 from .reviewers import (PROVIDER_DOWN_KINDS, build_prompt, build_stage_prompt, cleanup_rev_home,
@@ -43,17 +43,42 @@ def stage_values(stage, decls, root, changed=()):
     raise ValueError(f"no inputs defined for stage {stage!r}")
 
 
-def run_stage(cfg, stage, provider, model, cwd, values):
+def _runner(provider, custom):
+    """The function that runs `provider`. The custom reviewer's command is `custom.cmd`, which
+    comes with the run, so it is bound to its runner here."""
+    fn = reviewers.RUNNERS[provider]
+    return functools.partial(fn, cmd=custom.cmd) if provider == "custom" else fn
+
+
+def _custom_context_env(provider, env, custom, *, model="", unit="", stage=""):
+    """The environment of one call. Only the custom reviewer's differs from the clean-room `env`:
+    it also gets the variables the operator allowlisted (`custom.env`) and the model, unit and
+    stage of the call. The original env variables are set over the allowlisted variables,
+    so that reserved variables are not replaced with custom values."""
+    if provider != "custom":
+        return env
+    out = {**custom.env, **env}
+    if model:
+        out["LEAN_REVIEW_MODEL"] = model
+    if unit:
+        out["LEAN_REVIEW_UNIT"] = unit
+    out["LEAN_REVIEW_STAGE"] = stage or ""
+    return out
+
+
+def run_stage(cfg, stage, provider, model, cwd, values, *, unit="", custom=None):
     """One blind stage on one reviewer, with one retry. Returns the run result with `output`, the
     JSON object behind the marker, or None."""
     marker = "LEAN-REVIEW-STAGE-" + secrets.token_hex(12)
     prompt = build_stage_prompt(cfg, stage, values, marker)
-    fn = reviewers.RUNNERS[provider]
+    fn = _runner(provider, custom)
     t0 = time.monotonic()
     for attempt in (1, 2):
+        # Create the environment for the reviewer.
         env, home = reviewer_env(provider)
         try:
-            res = fn(prompt, str(cwd), model, env)
+            res = fn(prompt, str(cwd), model, _custom_context_env(
+                provider, env, custom, model=model, unit=unit, stage=stage))
         finally:
             cleanup_rev_home(home)
         out = None if reviewers.cli_reports_failure(res) else extract_marked_json(
@@ -86,50 +111,57 @@ def target_block(decls, evidence):
     return "\n".join(out) + "\n"
 
 
-def run_stages(cfg, unit, provider, model, ws, decls):
-    """The blind stages of `unit`, in order. Returns `(evidence, failed)`: the evidence blocks for
-    the rubric, and the run result of a stage whose provider cannot serve (else None)."""
-    evidence = []
+def run_stages(cfg, unit, provider, model, ws, decls, custom=None):
+    """The blind stages of `unit`, in order. Returns `(evidence, stage_outputs, failed)`: the
+    evidence blocks for the rubric, the parsed JSON object per stage (or None), and the run result
+    of a stage whose provider cannot serve (else None)."""
+    evidence, stage_outputs = [], {}
     for stage in cfg.stages.get(statements.unit_rubric(unit), []):
         cwd = getattr(ws, STAGE_CHECKOUT.get(stage, "blind_read"), None) or ws.root
         res = run_stage(cfg, stage, provider, model, cwd,
-                        stage_values(stage, decls, ws.root, ws.changed_decls))
+                        stage_values(stage, decls, ws.root, ws.changed_decls), unit=unit,
+                        custom=custom)
         out = res["output"]
+        stage_outputs[stage] = out
         print(f"[{unit}] stage {stage} with {provider} → {'done' if out is not None else 'no output'}"
               f" ({res['duration_s']:.0f}s)", file=sys.stderr)
         if out is None and res.get("error_kind") in PROVIDER_DOWN_KINDS:
-            return evidence, res
+            return evidence, stage_outputs, res
         body = (json.dumps(out, ensure_ascii=False, indent=1)[:STAGE_OUTPUT_LIMIT]
                 if out is not None else f"(the {stage} step produced no output; do that analysis "
                 "yourself)")
         evidence.append(f"\n### {stage}\n\n{body}")
-    return evidence, None
+    return evidence, stage_outputs, None
 
 
 def run_rubric(cfg, rubric, provider, model, cwd, context, prior=None, reply_text=None, ws=None,
-               targets=None):
+               targets=None, custom=None):
     """One rubric (or one unit of an expanding rubric) on one reviewer, with one retry. Returns
     the run result; `verdict_obj` is None when no attempt produced a verdict behind the one-time
     marker."""
     marker = "LEAN-REVIEW-VERDICT-" + secrets.token_hex(12)
     t0 = time.monotonic()
-    extra = ""
+    extra, stage_outputs = "", {}
     if targets:
-        evidence, failed = run_stages(cfg, rubric, provider, model, ws, targets)
+        evidence, stage_outputs, failed = run_stages(cfg, rubric, provider, model, ws, targets,
+                                                     custom)
         if failed is not None:
             failed.update(rubric=rubric, provider=provider, model=model, verdict_obj=None,
                           duration_s=round(time.monotonic() - t0, 1), attempts=1)
+            if stage_outputs:
+                failed["stages"] = stage_outputs
             return failed
         extra = target_block(targets, evidence)
     # `context` is the same for every rubric, so it forms the cached prompt prefix; the unit's
     # statements and the reactivation block are its own and go after the rubric text.
     prompt = build_prompt(cfg, statements.unit_rubric(rubric), context, marker,
                           extra + build_reactivation_block(prior, reply_text))
-    fn = reviewers.RUNNERS[provider]
+    fn = _runner(provider, custom)
     for attempt in (1, 2):
         env, home = reviewer_env(provider)
         try:
-            res = fn(prompt, str(cwd), model, env)
+            res = fn(prompt, str(cwd), model, _custom_context_env(
+                provider, env, custom, model=model, unit=rubric))
         finally:
             cleanup_rev_home(home)
         # A run the CLI reports as failed is not a review, however well-formed its text looks.
@@ -144,15 +176,18 @@ def run_rubric(cfg, rubric, provider, model, cwd, context, prior=None, reply_tex
             f["file"] = normalize_finding_path(f["file"])
     res.update(rubric=rubric, provider=provider, model=model, verdict_obj=vo,
                duration_s=round(time.monotonic() - t0, 1), attempts=attempt)
+    if stage_outputs:
+        res["stages"] = stage_outputs
     return res
 
 
 def run_queue(cfg, ws, queue, providers, models, state_map, context, *, digest=None,
-              version=None, replies=None, halt=True, targets=None):
+              version=None, replies=None, halt=True, targets=None, custom=None):
     """Run `queue` in order, folding each result into `state_map`. A rubric keeps the provider
     that last judged it when that one is available (so a re-run audits its own finding and an
-    author cannot shop for a softer model); otherwise one is drawn at random. Returns
-    `(ran, halted_at)`: `halted_at` names the first rubric skipped after a `block`."""
+    author cannot shop for a softer model); otherwise one is drawn at random. `custom` is the
+    CustomReviewer to use when "custom" is among `providers`. Returns `(ran, halted_at)`:
+    `halted_at` names the first rubric skipped after a `block`."""
     live = list(providers)
     ran = []
     replies = replies or {}
@@ -166,7 +201,7 @@ def run_queue(cfg, ws, queue, providers, models, state_map, context, *, digest=N
             print(f"[{rubric}] reviewing with {provider}…", file=sys.stderr)
             res = run_rubric(cfg, rubric, provider, models.get(provider, ""), ws.root, context,
                              prior=prior, reply_text=replies.get(rubric), ws=ws,
-                             targets=(targets or {}).get(rubric))
+                             targets=(targets or {}).get(rubric), custom=custom)
             ok = res["verdict_obj"] is not None
             print(f"[{rubric}] {provider}/{res['model'] or 'default'} → "
                   f"{res['verdict_obj']['verdict'] if ok else 'error'} ({res['duration_s']:.0f}s)",

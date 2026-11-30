@@ -257,3 +257,113 @@ def test_missing_configured_credential_falls_back_to_the_real_login(fake_home, t
         assert env["HOME"] == str(fake_home) and env["CLAUDE_CONFIG_DIR"] == str(empty)
     finally:
         reviewers.cleanup_rev_home(home)
+
+
+def test_custom_clean_room_takes_nothing_from_the_operator(fake_home, monkeypatch):
+    monkeypatch.setenv("OLLAMA_HOST", "http://127.0.0.1:11434")
+    env, home = reviewers.reviewer_env("custom")
+    try:
+        assert env["HOME"] == home and home != str(fake_home)
+        # Only what every clean room has: no API key, no GitHub token, nothing forwarded.
+        assert set(env) <= {"PATH", "HOME", "LANG", "CI", "USER", "LOGNAME"}
+    finally:
+        reviewers.cleanup_rev_home(home)
+    assert not os.path.exists(home)
+
+
+def test_custom_reviewer_reads_only_the_allowlisted_variables(monkeypatch):
+    import sys
+    cmd = f"{sys.executable} -c pass"
+    monkeypatch.setenv("OLLAMA_HOST", "http://127.0.0.1:11434")
+    monkeypatch.setenv("OTHER_SECRET", "do-not-forward")
+    monkeypatch.delenv("UNSET_ALLOWLISTED", raising=False)
+    custom = reviewers.custom_reviewer(cmd, "OLLAMA_HOST, UNSET_ALLOWLISTED")
+    assert os.path.isabs(custom.cmd[0]) and custom.cmd[1:] == ("-c", "pass")
+    assert custom.env == {"OLLAMA_HOST": "http://127.0.0.1:11434"}   # set and allowlisted, only
+    assert reviewers.custom_reviewer(cmd).env == {}
+    # The values are read once: a later change to the environment does not reach the reviewer.
+    monkeypatch.setenv("OLLAMA_HOST", "changed")
+    assert custom.env == {"OLLAMA_HOST": "http://127.0.0.1:11434"}
+    with pytest.raises(ValueError):
+        reviewers.custom_reviewer("definitely-nonexistent-lean-review-bin-xyz")
+    with pytest.raises(ValueError):
+        reviewers.custom_reviewer(cmd, "HOME")
+
+
+def test_parse_custom_cmd_and_env_validation(tmp_path, monkeypatch):
+    script = tmp_path / "my-rev.sh"
+    script.write_text("#!/bin/sh\necho ok\n")
+    script.chmod(0o755)
+    monkeypatch.chdir(tmp_path)
+    argv = reviewers.parse_custom_cmd("./my-rev.sh --flag value")
+    assert argv == (str(script.resolve()), "--flag", "value")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert reviewers.parse_custom_cmd("~/my-rev.sh") == (str(script.resolve()),)
+    for bad_cmd in ("", "   ", "definitely-nonexistent-lean-review-bin-xyz", "echo 'unterminated"):
+        with pytest.raises(ValueError):
+            reviewers.parse_custom_cmd(bad_cmd)
+    assert reviewers.parse_custom_env("FOO, BAR, FOO, ") == ("FOO", "BAR")
+    assert reviewers.parse_custom_env("") == ()
+    for bad_env in ("1BAD", "A=B", "A-B"):
+        with pytest.raises(ValueError):
+            reviewers.parse_custom_env(bad_env)
+
+
+def test_a_bare_custom_command_is_pinned_to_the_file_found_at_startup(tmp_path, monkeypatch):
+    # The command runs with cwd set to the PR checkout. With a relative or an empty entry in PATH,
+    # looking a bare name up from there would find a file of that name that the PR ships.
+    bin_dir, operator, checkout = tmp_path / "bin", tmp_path / "operator", tmp_path / "checkout"
+    for d, who in ((bin_dir, "the operator's"), (checkout, "the PR's")):
+        d.mkdir()
+        (d / "my-rev").write_text(f'#!/bin/sh\necho "{who}"\n')
+        (d / "my-rev").chmod(0o755)
+    operator.mkdir()
+    monkeypatch.chdir(operator)
+    for path in (f".{os.pathsep}{bin_dir}", f"{os.pathsep}{bin_dir}"):
+        monkeypatch.setenv("PATH", path)
+        argv = reviewers.parse_custom_cmd("my-rev --flag")
+        assert argv == (str(bin_dir / "my-rev"), "--flag")
+        out = reviewers.run_custom("PROMPT", str(checkout), "", {"PATH": path}, cmd=argv)
+        assert out["returncode"] == 0 and out["text"] == "the operator's\n"
+
+
+def test_custom_env_cannot_name_what_lean_review_sets():
+    # Otherwise `--custom-env HOME` would swap the throwaway HOME for the operator's real one.
+    for reserved in ("PATH", "HOME", "LANG", "CI", "USER", "LOGNAME",
+                     "LEAN_REVIEW_MODEL", "LEAN_REVIEW_UNIT", "LEAN_REVIEW_STAGE",
+                     "LEAN_REVIEW_ANYTHING", "FOO, HOME"):
+        with pytest.raises(ValueError, match="sets it itself"):
+            reviewers.parse_custom_env(reserved)
+    # Only those names: one that merely starts or ends like them is an ordinary variable.
+    assert reviewers.parse_custom_env("HOMEBREW_PREFIX,MY_PATH,LEAN_PATH") == (
+        "HOMEBREW_PREFIX", "MY_PATH", "LEAN_PATH")
+
+
+def test_run_custom_passes_stdin_cwd_and_env_through(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(reviewers, "sh", lambda cmd, **kw: seen.update(cmd=list(cmd), **kw) or
+                        types.SimpleNamespace(returncode=0, stdout="VERDICT", stderr=""))
+    env = {"HOME": "/h", "LEAN_REVIEW_MODEL": "from-the-engine"}
+    out = reviewers.run_custom("PROMPT", "/work", "ignored", env, cmd=("python3", "rev.py"))
+    assert seen["cmd"] == ["python3", "rev.py"]
+    assert seen["cwd"] == "/work" and seen["stdin_text"] == "PROMPT"
+    assert seen["env"] == env                  # as given: the engine decides what is in it
+    assert out == {"returncode": 0, "text": "VERDICT", "raw_stderr": ""}
+
+    monkeypatch.setattr(reviewers, "sh", lambda cmd, **kw:
+                        types.SimpleNamespace(returncode=1, stdout="oops", stderr="boom"))
+    fail = reviewers.run_custom("PROMPT", "/work", "", {"HOME": "/h"}, cmd=("python3", "rev.py"))
+    assert fail["returncode"] == 1 and fail["raw_stdout"] == "oops" and fail["raw_stderr"] == "boom"
+
+
+def test_the_custom_command_is_never_module_state():
+    assert set(reviewers.RUNNERS) == set(reviewers.PROVIDERS)       # every reviewer has a runner
+    assert not hasattr(reviewers, "CUSTOM_CMD") and not hasattr(reviewers, "CUSTOM_ENV")
+    with pytest.raises(TypeError):
+        reviewers.RUNNERS["custom"]("PROMPT", "/work", "", {})      # the command is required
+
+
+def test_an_executable_named_custom_is_not_an_installed_reviewer(monkeypatch):
+    # `custom` names a reviewer, not a CLI: it is usable only through --custom-cmd.
+    monkeypatch.setattr(reviewers.shutil, "which", lambda name: f"/usr/bin/{name}")
+    assert reviewers.available() == ["claude", "codex"]

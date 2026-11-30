@@ -133,7 +133,34 @@ def mathlib_rev(repo, base):
     return next((p.get("rev", "") for p in packages if p.get("name") == "mathlib"), "")
 
 
-def build(repo, pr, work, *, mathlib=True, ci_check="build", sources=False):
+def _link_tree(src, dest, *, ignore=None):
+    """Copy `src` to `dest` using hard links where the filesystem supports them, falling back to
+    copy2. Hard links share inodes at no disk cost and keep files inside `dest` (unlike symlinks)."""
+    def link(a, b):
+        try:
+            os.link(a, b)
+        except OSError:  # a filesystem without hard links, or cross-device EXDEV
+            shutil.copy2(a, b)
+    shutil.copytree(src, dest, symlinks=True, ignore=ignore, copy_function=link)
+
+
+def reuse_mathlib(mathlib_dir, rev, dest):
+    """Hard-link a local Mathlib checkout into `dest` when its git HEAD matches `rev`. Returns
+    `(reused, local_rev)`. Skips `.git` and `.lake` and strips any symlink escaping `dest`."""
+    src = pathlib.Path(mathlib_dir).expanduser()
+    if not src.is_dir():
+        return False, ""
+    r = subprocess.run(["git", "-C", str(src), "rev-parse", "HEAD"],
+                       text=True, capture_output=True)
+    local_rev = r.stdout.strip() if r.returncode == 0 else ""
+    if not local_rev or local_rev != rev:
+        return False, local_rev
+    _link_tree(src, dest, ignore=lambda _d, names: [n for n in names if n in (".git", ".lake")])
+    _drop_escaping_links(dest)
+    return True, local_rev
+
+
+def build(repo, pr, work, *, mathlib=True, ci_check="build", sources=False, mathlib_dir=None):
     head, base = pr_refs(repo, pr)
     merge_base = merge_base_sha(repo, base, head)
     if not merge_base:
@@ -157,8 +184,17 @@ def build(repo, pr, work, *, mathlib=True, ci_check="build", sources=False):
         dest = root / MATHLIB_PATH
         shutil.rmtree(dest, ignore_errors=True)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        print(f"fetching Mathlib source @ {rev[:12]}…", file=sys.stderr)
-        checkout("leanprover-community/mathlib4", rev, dest)
+        reused = False
+        if mathlib_dir:
+            reused, got = reuse_mathlib(mathlib_dir, rev, dest)
+            if reused:
+                print(f"reusing Mathlib source @ {rev[:12]} from {mathlib_dir}…", file=sys.stderr)
+            else:
+                print(f"note: local Mathlib at {mathlib_dir} is at {got[:12] or 'unknown'}, "
+                      f"need {rev[:12]}; fetching from GitHub…", file=sys.stderr)
+        if not reused:
+            print(f"fetching Mathlib source @ {rev[:12]}…", file=sys.stderr)
+            checkout("leanprover-community/mathlib4", rev, dest)
         ws.mathlib = True
     elif mathlib:
         print("note: the base lake-manifest.json pins no mathlib; skipping Mathlib source",
@@ -257,12 +293,7 @@ def _blind_copy(src, dest, rewrite):
     the runner's staged PR text removed and each file in `rewrite` (relative path -> new text)
     replaced. A rewritten file is unlinked first, so the original it shares an inode with is never
     written."""
-    def link(a, b):
-        try:
-            os.link(a, b)
-        except OSError:  # a filesystem without hard links
-            shutil.copy2(a, b)
-    shutil.copytree(src, dest, symlinks=True, copy_function=link)
+    _link_tree(src, dest)
     for staged in (COMPLETE_DIR, sources_mod.SOURCES_DIR):
         shutil.rmtree(dest / staged, ignore_errors=True)
         if os.path.lexists(dest / staged):

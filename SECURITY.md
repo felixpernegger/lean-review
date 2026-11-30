@@ -31,6 +31,16 @@ stealing and no way to publish or approve on its own authority.
   - codex: a `read-only` sandbox with `shell_environment_policy.inherit=none`. Only `PATH` (so
     the Linux launcher finds the system `bwrap`) and a private per-attempt `TMPDIR` are set back;
     neither carries a credential or grants a write.
+  - custom (`--reviewer custom --custom-cmd …`): runs in a fresh throwaway HOME with the same
+    minimal environment (`PATH`, `HOME`, `LANG`, `CI`, `LEAN_REVIEW_*`), plus only variables the
+    operator explicitly allows with `--custom-env`. `GH_TOKEN`, `GITHUB_TOKEN`, and API keys are
+    not forwarded unless explicitly listed. `--custom-env` refuses the names lean-review sets
+    itself, so it cannot replace the throwaway HOME with the real one. Enforcing read-only tool
+    sandboxing inside the custom command is the operator's responsibility.
+- **Local Mathlib reuse (`--mathlib-dir`).** A local Mathlib checkout is reused only when its
+  `git rev-parse HEAD` matches the revision pinned in the PR's base `lake-manifest.json`. Only
+  source files (excluding `.git` and `.lake`) are hard-linked into the temporary checkout, and
+  escaping symlinks are removed.
 - **Cited sources are fetched by the runner, never from a URL the PR wrote.** With `sources`
   on (the formal-conjectures profile), the runner keeps only an identifier from each citation (an
   Erdős problem number, an arXiv id, an OEIS A-number, a Wikipedia title) and builds the HTTPS URL

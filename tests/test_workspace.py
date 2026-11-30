@@ -80,3 +80,74 @@ def test_sources_note_in_the_shared_context(ws):
     assert f"`{SOURCES_DIR}/INDEX.md` lists them. Some could not be fetched" in ctx
     # The runner's note comes before the author's description.
     assert ctx.index(SOURCES_DIR) < ctx.index("PR description")
+
+
+def _init_git_repo(path):
+    import subprocess
+    path.mkdir(parents=True)
+    for cmd in (["git", "init", "-q"],
+                ["git", "config", "user.email", "t@example.com"],
+                ["git", "config", "user.name", "Test"]):
+        subprocess.run(cmd, cwd=path, check=True)
+    (path / "Mathlib.lean").write_text("def x := 1\n")
+    (path / ".lake" / "build").mkdir(parents=True)
+    (path / ".lake" / "build" / "big.olean").write_text("binary")
+    subprocess.run(["git", "add", "Mathlib.lean"], cwd=path, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=path, check=True)
+    return subprocess.run(["git", "rev-parse", "HEAD"], cwd=path, text=True,
+                          capture_output=True, check=True).stdout.strip()
+
+
+def test_reuse_mathlib_matches_rev_and_skips_git_and_lake(tmp_path):
+    outside = tmp_path / "secret.txt"
+    outside.write_text("secret")
+    src = tmp_path / "local-mathlib"
+    rev = _init_git_repo(src)
+    (src / "escape.lean").symlink_to(outside)
+
+    dest = tmp_path / "checkout" / "mathlib"
+    reused, got = workspace.reuse_mathlib(src, rev, dest)
+    assert reused is True and got == rev
+    assert (dest / "Mathlib.lean").read_text() == "def x := 1\n"
+    assert not (dest / ".git").exists()
+    assert not (dest / ".lake").exists()
+    assert not (dest / "escape.lean").exists()  # escaping symlink removed
+
+    # Wrong rev or missing directory refuses reuse cleanly.
+    dest2 = tmp_path / "checkout2" / "mathlib"
+    assert workspace.reuse_mathlib(src, "0" * 40, dest2) == (False, rev)
+    assert not dest2.exists()
+    assert workspace.reuse_mathlib(tmp_path / "missing", rev, dest2) == (False, "")
+
+
+def test_build_reuses_local_mathlib_and_falls_back_on_mismatch(tmp_path, monkeypatch, capsys):
+    src = tmp_path / "local-mathlib"
+    rev = _init_git_repo(src)
+    checkouts = []
+
+    def fake_checkout(repo, sha, dest, auth=None):
+        checkouts.append((repo, sha))
+        dest.mkdir(parents=True, exist_ok=True)
+        (dest / "A.lean").write_text("def a := 1\n")
+
+    monkeypatch.setattr(workspace, "pr_refs", lambda r, p: ("h" * 40, "b" * 40))
+    monkeypatch.setattr(workspace, "merge_base_sha", lambda r, b, h: "m" * 40)
+    monkeypatch.setattr(workspace, "github_auth_env", lambda r: {})
+    monkeypatch.setattr(workspace.pr_diff, "git_diff", lambda *a, **k: ["A.lean"])
+    monkeypatch.setattr(workspace, "gh_json", lambda *a: {"title": "T", "body": "B"})
+    monkeypatch.setattr(workspace, "checkout", fake_checkout)
+    monkeypatch.setattr(workspace, "ci_ok", lambda *a: True)
+
+    monkeypatch.setattr(workspace, "mathlib_rev", lambda r, b: rev)
+    ws = workspace.build("o/r", 1, tmp_path / "w1", mathlib=True, mathlib_dir=src)
+    assert ws.mathlib is True
+    assert checkouts == [("o/r", "h" * 40)]
+    assert (ws.root / workspace.MATHLIB_PATH / "Mathlib.lean").is_file()
+    assert "reusing Mathlib source" in capsys.readouterr().err
+
+    checkouts.clear()
+    monkeypatch.setattr(workspace, "mathlib_rev", lambda r, b: "9" * 40)
+    ws2 = workspace.build("o/r", 1, tmp_path / "w2", mathlib=True, mathlib_dir=src)
+    assert ws2.mathlib is True
+    assert checkouts == [("o/r", "h" * 40), ("leanprover-community/mathlib4", "9" * 40)]
+    assert "fetching from GitHub" in capsys.readouterr().err

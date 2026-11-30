@@ -307,21 +307,34 @@ checks the author's report from Tau Ceti's PR template.
 | `--rubrics a,b` | run only these rubrics, in this order |
 | `--profile NAME` | `formal-conjectures`, or `default` for none. Default: the config's, else `formal-conjectures` when the PR's base has `FormalConjecturesUtil/` |
 | `--full-checks N` | formal-conjectures: how many main statements get the full three-session review (default 6); the rest get the cheaper variant review |
-| `--reviewer claude,codex` | restrict the reviewers. By default each rubric goes to one of the installed `claude` and `codex`, chosen at random |
+| `--reviewer claude,codex,custom` | restrict the reviewers. By default each rubric goes to one of the installed `claude` and `codex`, chosen at random. `custom` runs only when named here, and needs `--custom-cmd` |
 | `--claude-model` | exact Claude model id; default `claude-opus-5-5` |
 | `--codex-model` | exact Codex model id; default `gpt-6.1-sol` |
+| `--custom-cmd CMD` | the command `--reviewer custom` runs: it gets the prompt on stdin, with the checkout as `cwd`, and prints the answer on stdout. See below |
+| `--custom-model MODEL` | optional model id, passed to `--custom-cmd` as `LEAN_REVIEW_MODEL` |
+| `--custom-env VAR1,VAR2` | names of environment variables to forward to `--custom-cmd`, on top of the clean-room environment. A variable lean-review sets itself (`PATH`, `HOME`, `LANG`, `CI`, `USER`, `LOGNAME`, `LEAN_REVIEW_*`) is refused |
 | `--repo owner/name` | default: the repository the current directory is a clone of |
 | `--no-mathlib` | don't fetch the Mathlib source. Faster, but `reuse` and `naming` can't grep it |
+| `--mathlib-dir PATH` | use the local Mathlib checkout at `PATH` instead of fetching, when its `HEAD` is the revision pinned in the PR's base `lake-manifest.json`. Otherwise Mathlib is fetched from GitHub as usual |
 | `--no-sources` | don't fetch the sources the PR cites |
 | `--halt` / `--no-halt` | whether a `block` stops the remaining rubrics. Core mode runs them all by default; scoreboard mode stops, and a later run picks up the rest |
 | `--rerun-all` | scoreboard mode: re-run every rubric, including those already approved at this head |
 | `--config PATH` | use a local `.lean-review.toml` instead of the one on the PR's base branch |
 | `--keep` | keep the temporary workspace, and print its path |
+| `--work-dir PATH` | create the temporary workspace inside `PATH` instead of the system temp directory |
+| `--json-out PATH` | also write the structured report as JSON to `PATH`: per-unit verdicts, scores, findings, blind-stage outputs, the changed declarations and the fetched sources |
 
 lean-review runs the first `claude` or `codex` on PATH, and reads each login from where the CLI
 keeps it (`$CLAUDE_CONFIG_DIR` or `$CODEX_HOME` when set, else `~/.claude` or `~/.codex`). Private
 repositories work if the `gh` login can read them. Each reviewer's throwaway HOME is under
 `~/.lean-review-rev/` and is removed when that reviewer finishes.
+
+**A custom reviewer.** With `--reviewer custom --custom-cmd CMD`, lean-review runs `CMD` with
+`cwd` set to the checkout (the blind copy during a blind stage), gives it the assembled prompt
+on stdin and reads the answer from stdout. `CMD` gets the clean-room environment, the variables
+listed in `--custom-env`, `LEAN_REVIEW_UNIT`, `LEAN_REVIEW_STAGE` (empty outside a blind stage),
+and `LEAN_REVIEW_MODEL` when `--custom-model` is given. lean-review cannot sandbox `CMD`:
+read-only tool access inside it is the operator's responsibility.
 
 ---
 

@@ -154,3 +154,76 @@ def test_a_provider_down_in_a_stage_hands_the_unit_to_another(ws, tmp_path, monk
     sm = {}
     ran, _ = engine.run_queue(cfg, ws, units, ["claude", "codex"], {}, sm, "CTX", targets=targets)
     assert sm[ran[0]]["provider"] == "claude" and sm[ran[0]]["verdict"] == "approve"
+
+
+def test_stage_outputs_preserved_in_case_file_and_excluded_from_compact(ws, tmp_path, monkeypatch):
+    from lean_review import state
+    cfg, units, targets = stage_setup(ws, tmp_path, monkeypatch)
+    seen = []
+    monkeypatch.setitem(reviewers.RUNNERS, "claude", staged_runner(seen, {
+        "literal": '{"readings": [{"name": "Erdos406.erdos_406", "reading": "R"}]}',
+        "formalize": '{"spec": {"goal": "G"}, "lean": "L"}'}))
+    sm = {}
+    ran, _ = engine.run_queue(cfg, ws, units, ["claude"], {}, sm, "CTX", targets=targets)
+    cf = sm[ran[0]]
+    assert cf["stages"]["literal-reading"] == {"readings": [{"name": "Erdos406.erdos_406", "reading": "R"}]}
+    assert cf["stages"]["independent-formalization"] == {"spec": {"goal": "G"}, "lean": "L"}
+    assert cf["attempts"] == 1 and isinstance(cf["duration_s"], float)
+    compacted = state.compact(sm)[ran[0]]
+    assert "stages" not in compacted and "duration_s" not in compacted and "attempts" not in compacted
+
+
+def custom_runner(seen):
+    """Stands in for reviewers.run_custom: records the command and the environment it is given."""
+    def run(prompt, cwd, model, env, *, cmd):
+        seen.append((cmd, dict(env)))
+        marker = marker_line(prompt)
+        if "LEAN-REVIEW-STAGE-" in prompt:
+            payload = '{"readings": []}' if "# Literal reading" in prompt else '{"spec": {}, "lean": "L"}'
+            return {"returncode": 0, "text": f"{marker}\n{payload}"}
+        return {"returncode": 0, "text": f'{marker}\n{{"verdict": "approve", "summary": "ok", "findings": []}}'}
+    return run
+
+
+def test_the_custom_reviewer_gets_its_command_and_environment_from_the_run(ws, tmp_path, monkeypatch):
+    cfg, units, targets = stage_setup(ws, tmp_path, monkeypatch)
+    monkeypatch.setattr(engine, "reviewer_env", lambda p: ({"HOME": "/clean"}, ""))
+    seen = []
+    monkeypatch.setitem(reviewers.RUNNERS, "custom", custom_runner(seen))
+    # Built directly, to try a name parse_custom_env refuses: the clean room must still win.
+    custom = reviewers.CustomReviewer(cmd=("rev", "--flag"), env={"FORWARDED": "v", "HOME": "/real"})
+    sm = {}
+    ran, _ = engine.run_queue(cfg, ws, units, ["custom"], {"custom": "my-model"}, sm, "CTX",
+                              targets=targets, custom=custom)
+    assert sm[ran[0]]["provider"] == "custom" and sm[ran[0]]["verdict"] == "approve"
+    assert [cmd for cmd, _ in seen] == [("rev", "--flag")] * 3
+    assert [env for _, env in seen] == [
+        {"FORWARDED": "v", "HOME": "/clean", "LEAN_REVIEW_MODEL": "my-model",
+         "LEAN_REVIEW_UNIT": "faithfulness:erdos_406", "LEAN_REVIEW_STAGE": stage}
+        for stage in ("literal-reading", "independent-formalization", "")]
+    assert custom.env == {"FORWARDED": "v", "HOME": "/real"}     # the run's value is not written to
+
+
+def test_a_custom_reviewer_without_a_model_gets_no_model_variable(setup, monkeypatch):
+    cfg, ws = setup
+    seen = []
+    monkeypatch.setitem(reviewers.RUNNERS, "custom", custom_runner(seen))
+    custom = reviewers.CustomReviewer(cmd=("rev",), env={})
+    engine.run_queue(cfg, ws, ["one"], ["custom"], {"custom": ""}, {}, "ctx", custom=custom)
+    assert [env for _, env in seen] == [{"LEAN_REVIEW_UNIT": "one", "LEAN_REVIEW_STAGE": ""}]
+
+
+def test_a_built_in_reviewer_gets_nothing_of_the_custom_one(setup, monkeypatch):
+    cfg, ws = setup
+    envs = []
+
+    def run(prompt, cwd, model, env):
+        envs.append(env)
+        return {"returncode": 0, "text": f'{marker_line(prompt)}\n'
+                                         '{"verdict": "approve", "summary": "s", "findings": []}'}
+
+    monkeypatch.setitem(reviewers.RUNNERS, "claude", run)
+    custom = reviewers.CustomReviewer(cmd=("rev",), env={"FORWARDED": "v"})
+    sm = {}
+    engine.run_queue(cfg, ws, ["one"], ["claude"], {"claude": "m"}, sm, "ctx", custom=custom)
+    assert sm["one"]["verdict"] == "approve" and envs == [{}]

@@ -8,12 +8,20 @@ the other providers' credentials or a GitHub token. Tools are read-only: no shel
 web. No API key is ever used.
 """
 
-import functools, json, os, re, secrets, shutil, subprocess, sys, tempfile, time
+import dataclasses, functools, json, os, re, secrets, shlex, shutil, subprocess, sys, tempfile, time
 
 from .config import RUBRICS_DIR, render_template
 
-PROVIDERS = ("claude", "codex")
-DEFAULT_MODELS = {"claude": "claude-opus-5-5", "codex": "gpt-6.1-sol"}
+PROVIDERS = ("claude", "codex", "custom")
+# Drawn when no --reviewer is given. custom needs --custom-cmd, so it is explicit-only.
+AUTO_PROVIDERS = ("claude", "codex")
+DEFAULT_MODELS = {"claude": "claude-opus-5-5", "codex": "gpt-6.1-sol", "custom": ""}
+_ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+# What the clean room sets for every reviewer (reviewer_env), and the prefix of what the engine sets
+# for a custom one. `--custom-env` may not name any of them: a forwarded variable adds to the clean
+# room and must never replace part of it, such as the throwaway HOME.
+_RESERVED_ENV = frozenset({"PATH", "HOME", "LANG", "CI", "USER", "LOGNAME"})
+_RESERVED_ENV_PREFIX = "LEAN_REVIEW_"
 
 # Each reviewer subprocess runs in a throwaway HOME under here (not /tmp: codex refuses to create
 # helper binaries when CODEX_HOME is in /tmp). One empty dir per attempt, removed when the reviewer
@@ -37,7 +45,56 @@ def sh(cmd, cwd=None, env=None, stdin_text=None):
 
 
 def available():
-    return [p for p in PROVIDERS if shutil.which(p)]
+    return [p for p in AUTO_PROVIDERS if shutil.which(p)]
+
+
+def parse_custom_cmd(cmd):
+    """`--custom-cmd` as an argv tuple. The executable is looked up once, here, and kept as an
+    absolute path: the command later runs with `cwd` set to the PR checkout, where a relative
+    path or a `PATH` lookup could land on a file the PR supplies."""
+    argv = shlex.split(cmd or "")
+    if not argv:
+        raise ValueError("--custom-cmd must not be empty")
+    exe = shutil.which(os.path.expanduser(argv[0]))
+    if not exe:
+        raise ValueError(f"--custom-cmd executable not found: {argv[0]!r}")
+    return (os.path.abspath(exe), *argv[1:])
+
+
+def parse_custom_env(spec):
+    """Parse a comma-separated allowlist of environment variable names for `--reviewer custom`. A
+    name lean-review sets itself is refused, not silently dropped."""
+    if not spec:
+        return ()
+    raw = spec.split(",") if isinstance(spec, str) else spec
+    names, seen = [], set()
+    for item in raw:
+        name = item.strip()
+        if not name:
+            continue
+        if not _ENV_NAME.match(name):
+            raise ValueError(f"invalid environment variable name in --custom-env: {name!r}")
+        if name in _RESERVED_ENV or name.startswith(_RESERVED_ENV_PREFIX):
+            raise ValueError(f"--custom-env cannot forward {name}: lean-review sets it itself")
+        if name not in seen:
+            seen.add(name)
+            names.append(name)
+    return tuple(names)
+
+
+@dataclasses.dataclass(frozen=True)
+class CustomReviewer:
+    """Command line to run the custom reviewer, and env parameters."""
+    cmd: tuple      # validated argv from --custom_cmd
+    env: dict       # variables and their values from --custom_env
+
+
+def custom_reviewer(cmd, allow_env=None):
+    """The CustomReviewer for `--custom-cmd` and `--custom-env`.
+    Raises ValueError for a command or a variable name that cannot be used."""
+    argv = parse_custom_cmd(cmd)
+    names = parse_custom_env(allow_env)
+    return CustomReviewer(argv, {n: os.environ[n] for n in names if n in os.environ})
 
 
 def cleanup_rev_home(home):
@@ -134,6 +191,8 @@ def reviewer_env(provider):
             shutil.copyfile(src, os.path.join(codex_home, "auth.json"))
         else:
             env["CODEX_HOME"] = source_dir
+    elif provider == "custom":
+        pass  # no credential of ours to seed; what the operator forwards is added by the engine
     else:
         raise ValueError(f"unknown provider {provider!r}")
     return env, home
@@ -366,7 +425,24 @@ def run_codex(prompt, cwd, model, env):
     return out
 
 
-RUNNERS = {"claude": run_claude, "codex": run_codex}
+def run_custom(prompt, cwd, model, env, *, cmd):
+    """Runs the custom reviewer.
+
+    The reviewer expects the prompt on stdin and prints the answer to stdout.
+
+    The operator is responsible for read-only tool sandboxing inside the command. `model` is not
+    used here: the engine puts it in `env` as `LEAN_REVIEW_MODEL`, next to the forwarded
+    variables, and `env` is passed on as given."""
+    r = sh(list(cmd), cwd=cwd, env=env, stdin_text=str(prompt))
+    out = {"returncode": r.returncode, "text": r.stdout, "raw_stderr": r.stderr[-3000:]}
+    if r.returncode != 0 or not r.stdout.strip():
+        out["raw_stdout"] = r.stdout[-3000:]
+    return out
+
+
+# Every reviewer's runner, called as `fn(prompt, cwd, model, env)`. The custom one also needs its
+# command, which comes with the run: the engine binds it (`cmd=`) before the call.
+RUNNERS = {"claude": run_claude, "codex": run_codex, "custom": run_custom}
 
 # Why a run produced no verdict, as a closed vocabulary; the first match wins.
 _ERROR_KINDS = (

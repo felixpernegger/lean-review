@@ -96,7 +96,12 @@ def update_case_file(state_map, rubric, res, head_sha, digest=None, version=None
               verdict=verdict, confidence=v.get("confidence"), importance=v.get("importance"),
               summary=v.get("summary", "") or "",
               findings=v.get("findings") or [], reviewed_sha=head_sha, rubrics_version=version,
-              error_kind=res.get("error_kind"))
+              error_kind=res.get("error_kind"), duration_s=res.get("duration_s"),
+              attempts=res.get("attempts"))
+    if res.get("stages"):
+        cf["stages"] = res["stages"]
+    else:
+        cf.pop("stages", None)
     cf.pop("carried_from_sha", None)
     if verdict == "approve":
         cf["approved_sha"] = head_sha
