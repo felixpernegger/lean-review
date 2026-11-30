@@ -367,3 +367,18 @@ def test_an_executable_named_custom_is_not_an_installed_reviewer(monkeypatch):
     # `custom` names a reviewer, not a CLI: it is usable only through --custom-cmd.
     monkeypatch.setattr(reviewers.shutil, "which", lambda name: f"/usr/bin/{name}")
     assert reviewers.available() == ["claude", "codex"]
+
+
+def test_claude_counts_refused_tool_calls(monkeypatch):
+    stream = "\n".join([json.dumps({"type": "system", "subtype": "permission_denied",
+                                    "message": "Bash(rm -rf /)"}),
+                        json.dumps({"type": "result", "subtype": "success", "result": "no marker",
+                                    "permission_denials": [{"tool_name": "Bash"}, {"tool_name": "Edit"}]})])
+    monkeypatch.setattr(reviewers, "sh", lambda cmd, **kw: type("R", (), {
+        "returncode": 0, "stderr": "", "stdout": stream + "\n"})())
+    res = reviewers.run_claude("p", ".", "m", {})
+    assert res["denied_calls"] == 2 and reviewers.error_kind(res) == "tool_denied"
+    assert "rm -rf" not in json.dumps(res)          # the refused command is never kept
+    monkeypatch.setattr(reviewers, "sh", lambda cmd, **kw: type("R", (), {
+        "returncode": 0, "stderr": "", "stdout": claude_stream({"subtype": "success", "result": "x"})})())
+    assert "denied_calls" not in reviewers.run_claude("p", ".", "m", {})

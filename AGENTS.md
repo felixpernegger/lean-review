@@ -135,6 +135,7 @@ uvx --from git+https://github.com/felixpernegger/lean-review lean-review N --rep
 | 0 | The review completed. | Read `review.md`. A `blocked` or `changes requested` headline is a *successful* run that found problems. If `review.md` is empty, progress.log says `no selected rubric applies to this PR`: for example, only per-statement rubrics were asked for and the PR changes no statement. |
 | 1 | A setup error or posting failure. | Read the `lean-review: …` line in `progress.log` and fix it (see the setup errors below). |
 | 3 | No rubric produced a verdict. Nothing was posted. | Read the `no verdict:` lines in `progress.log`. |
+| 4 | Some rubric produced no verdict and no other rubric requests changes or blocks, so the crash alone would decide the outcome. Nothing was posted, even with a posting flag. `review.md` is still written. | Read the last line of `progress.log` (`review withheld: …`), which names each crashed rubric and its no-verdict kind, and fix the cause (see the no-verdict kinds below). `--rubrics <names>` retries just those to see whether the crash recurs; to post, run the original command again, since a post covers only the rubrics of its own run. Do not report the `changes requested` headline in `review.md` as a finding. |
 
 **progress.log (stderr)**:
 - one `reviewing OWNER/NAME#N @ <sha> — mode …, reviewers …` header line. It lists the
@@ -169,6 +170,8 @@ uvx --from git+https://github.com/felixpernegger/lean-review lean-review N --rep
   rubric is its result.
 - when run through `uvx`, uv's build lines come first
 - at the end, exactly one of:
+  - `review withheld: the reviewer crashed on N rubric(s) (<kind>: <rubrics>; …) …`: exit status 4,
+    nothing posted
   - `(dry run: nothing posted; pass --post to publish)`: no posting flag was given
   - `posted the review to OWNER/NAME#N as <login>: <url>`: posted (scoreboard mode: `posted the
     scoreboard to …: <url>`)
@@ -208,6 +211,7 @@ rubric.
 | `not_authenticated` | the CLI is logged out | Ask the user to log in (`claude`, then `/login`; or `codex login`). |
 | `model_unavailable` | the plan cannot use the default model (claude: `claude-opus-5-5`; codex: `gpt-6.1-sol`) | lean-review can't list a plan's models. If another reviewer covered the rubric, nothing is needed. Otherwise use `--reviewer` to pick one that works, or ask the user which model their plan offers and pass `--claude-model …` / `--codex-model …`. |
 | `quota_exhausted`, `rate_limited` | the subscription limit was hit | Wait, or use `--reviewer` to switch to another installed CLI. |
+| `tool_denied` | the reviewer tried a tool outside the read-only set (Read, Grep, Glob), and the CLI refused it | Retry that rubric once with `--rubrics <name>`. If it recurs, tell the user. |
 | `no_verdict`, `unknown_error`, `cli_error`, `unparseable_output`, `max_turns`, `execution_error` | the reviewer finished without the required verdict: it answered without one, the CLI failed without naming why, its output did not parse, or it stopped on its turn limit or an internal error | Retry that rubric once with `--rubrics <name>`. |
 
 Outdated, logged-out, quota-exhausted and model-unavailable reviewers are dropped for the rest of
@@ -259,6 +263,9 @@ the run automatically. Their rubric goes to another installed reviewer.
   - An approval carries over when a new commit leaves the patch unchanged, as after a rebase.
 - **Contesting.** A human contests a finding by replying in that rubric's review thread. The next
   run re-reviews only that rubric and answers in the thread.
+- **Threads.** A rubric's thread is resolved when it turns green. If it later finds problems
+  again, a new thread is opened rather than editing the resolved one, which GitHub keeps collapsed.
+  The same happens when GitHub marks a thread outdated.
 
 ## Configuring a project
 

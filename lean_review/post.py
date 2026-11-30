@@ -125,11 +125,17 @@ def upsert_scoreboard(repo, pr, body, board_id, me, failures):
     return target if ok else None
 
 
-def upsert_thread(repo, pr, head, cf, body, path, me, roots, failures):
-    """Create or edit a blocking rubric's file-level review thread root; updates `cf["thread"]`."""
+def upsert_thread(repo, pr, head, cf, body, path, me, roots, failures, threads=None):
+    """Create or edit a blocking rubric's file-level review thread root; updates `cf["thread"]`.
+    `threads` is `review_thread_states`. A root is edited in place only while its thread is live:
+    GitHub collapses a resolved or outdated thread, so a returning finding written there would go
+    unseen. Such a root is replaced by a new one, and its old thread is resolved."""
     known = (cf.get("thread") or {}).get("comment_id")
     mine = next((c for c in roots if c["id"] == known and (c.get("user") or {}).get("login") == me),
                 None)
+    old = (threads or {}).get(known) if mine else None
+    if mine and old and (old["resolved"] or old["outdated"]):
+        mine = None
     if mine:
         resp = gh_api("PATCH", f"/repos/{repo}/pulls/comments/{known}", {"body": body},
                       failures, f"thread PATCH {cf['rubric']}")
@@ -137,6 +143,8 @@ def upsert_thread(repo, pr, head, cf, body, path, me, roots, failures):
         resp = gh_api("POST", f"/repos/{repo}/pulls/{pr}/comments",
                       {"commit_id": head, "path": path, "subject_type": "file", "body": body},
                       failures, f"thread POST {cf['rubric']}")
+        if resp and resp.get("id") and old and not old["resolved"]:
+            resolve_thread_id(old["thread_id"])
     if resp and resp.get("id"):
         cf["thread"] = {"comment_id": resp["id"], "url": resp.get("html_url")}
     return resp
@@ -147,21 +155,47 @@ def reply_in_thread(repo, pr, root_id, body, failures):
                   {"body": body}, failures, "contest reply")
 
 
-def resolve_thread(repo, pr, comment_id):
-    """Resolve the review thread whose root is `comment_id`. Best-effort."""
+REVIEW_THREADS_QUERY = (
+    "query($owner:String!,$name:String!,$pr:Int!,$after:String){repository(owner:$owner,name:$name){"
+    "pullRequest(number:$pr){reviewThreads(first:100,after:$after){nodes{id isResolved isOutdated "
+    "comments(first:1){nodes{databaseId}}} pageInfo{hasNextPage endCursor}}}}}")
+
+
+def review_thread_states(repo, pr):
+    """{root comment id: {thread_id, resolved, outdated}} for the PR's review threads, or None if
+    GitHub could not be read. One GraphQL read per 100 threads."""
     owner, name = repo.split("/")
-    q = ("query($owner:String!,$name:String!,$pr:Int!){repository(owner:$owner,name:$name){"
-         "pullRequest(number:$pr){reviewThreads(first:100){nodes{id isResolved "
-         "comments(first:1){nodes{databaseId}}}}}}}")
-    r = subprocess.run(["gh", "api", "graphql", "-f", f"query={q}", "-F", f"owner={owner}",
-                        "-F", f"name={name}", "-F", f"pr={int(pr)}"], text=True, capture_output=True)
-    try:
-        nodes = json.loads(r.stdout)["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"]
-    except (ValueError, KeyError, TypeError):
-        return
-    tid = next((t["id"] for t in nodes if not t["isResolved"] and t["comments"]["nodes"]
-                and t["comments"]["nodes"][0]["databaseId"] == comment_id), None)
-    if tid:
-        mut = "mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}"
-        subprocess.run(["gh", "api", "graphql", "-f", f"query={mut}", "-F", f"id={tid}"],
-                       text=True, capture_output=True)
+    states, after = {}, None
+    for _ in range(50):
+        cmd = ["gh", "api", "graphql", "-f", f"query={REVIEW_THREADS_QUERY}", "-F", f"owner={owner}",
+               "-F", f"name={name}", "-F", f"pr={int(pr)}"] + (["-f", f"after={after}"] if after else [])
+        r = subprocess.run(cmd, text=True, capture_output=True)
+        try:
+            page = json.loads(r.stdout)["data"]["repository"]["pullRequest"]["reviewThreads"]
+            for t in page["nodes"]:
+                first = (t.get("comments") or {}).get("nodes") or []
+                if first and first[0].get("databaseId") is not None:
+                    states[first[0]["databaseId"]] = {"thread_id": t["id"],
+                                                      "resolved": bool(t.get("isResolved")),
+                                                      "outdated": bool(t.get("isOutdated"))}
+            if not page["pageInfo"]["hasNextPage"]:
+                return states
+            after = page["pageInfo"]["endCursor"]
+        except (ValueError, KeyError, TypeError):
+            return None
+    return None
+
+
+def resolve_thread_id(thread_id):
+    mut = "mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}"
+    subprocess.run(["gh", "api", "graphql", "-f", f"query={mut}", "-F", f"id={thread_id}"],
+                   text=True, capture_output=True)
+
+
+def resolve_thread(repo, pr, comment_id, threads=None):
+    """Resolve the review thread whose root is `comment_id`. Best-effort."""
+    if threads is None:
+        threads = review_thread_states(repo, pr) or {}
+    t = threads.get(comment_id)
+    if t and not t["resolved"]:
+        resolve_thread_id(t["thread_id"])

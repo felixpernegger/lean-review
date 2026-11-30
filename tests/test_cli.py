@@ -212,3 +212,43 @@ def test_cli_main_writes_empty_json_when_no_units(tmp_path, monkeypatch):
     assert rc == 0
     data = json.loads(json_out.read_text(encoding="utf-8"))
     assert data["overall"] == "none" and data["units"] == [] and data["results"] == {}
+
+
+@pytest.mark.parametrize("second,rc", [("error", 4), ("request_changes", 0)])
+def test_cli_main_withholds_a_review_decided_by_crashes(tmp_path, monkeypatch, capsys, second, rc):
+    import shutil, sys
+    from lean_review import config, engine, workspace
+
+    real_which = shutil.which
+    monkeypatch.setattr(cli.shutil, "which", lambda t: sys.executable if t in ("git", "gh") else real_which(t))
+    monkeypatch.setattr(workspace, "pr_refs", lambda r, p: ("a" * 40, "b" * 40))
+    monkeypatch.setattr(config, "_gh_contents", lambda *a: None)
+
+    def fake_build(repo, pr, work, **kw):
+        code = work / "code"
+        code.mkdir(parents=True)
+        return workspace.Workspace(
+            repo=repo, pr=pr, head="a" * 40, base="b" * 40, merge_base="m" * 40,
+            root=code, diff_text="", changed=["A.lean"], title="t", description="")
+
+    def fake_queue(cfg, ws, queue, providers, models, state_map, context, **kw):
+        state_map["proof-quality"] = {"rubric": "proof-quality", "verdict": "approve",
+                                      "approved_sha": ws.head, "reviewed_sha": ws.head}
+        state_map["naming"] = {"rubric": "naming", "verdict": second, "reviewed_sha": ws.head,
+                               "error_kind": "tool_denied" if second == "error" else None,
+                               "summary": "s", "findings": []}
+        return list(queue), None
+
+    posted = []
+    monkeypatch.setattr(workspace, "build", fake_build)
+    monkeypatch.setattr(engine, "run_queue", fake_queue)
+    monkeypatch.setattr(cli, "publish_core", lambda *a: posted.append(a) or True)
+    assert cli.main(["3", "--repo", "o/r", "--rubrics", "proof-quality,naming", "--no-mathlib",
+                     "--no-sources", "--post"]) == rc
+    err = capsys.readouterr().err.strip().splitlines()
+    if second == "error":
+        assert not posted
+        assert err[-1].startswith("review withheld: the reviewer crashed on 1 rubric(s) "
+                                  "(tool_denied: naming)")
+    else:
+        assert posted

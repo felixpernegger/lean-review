@@ -88,6 +88,18 @@ def has_new_contest(cf):
     return nr is not None and nr > ((cf or {}).get("last_reply_seen") or 0)
 
 
+def crashes_deciding(rubrics, state_map, head_sha):
+    """The rubrics in `error` whose crash, not a review, would decide the outcome, sorted; empty
+    when none crashed. An `error` row turns an otherwise green result into "changes requested",
+    though a crash says nothing about the code. Only a genuine adverse verdict judged at this head
+    makes the crashes irrelevant: the PR needs changes either way, and those findings must still
+    reach the author."""
+    crashed = sorted(r for r in rubrics if state_of(state_map.get(r), head_sha) == "error")
+    adverse = any(state_of(state_map.get(r), head_sha) in ("blocking_request", "blocking_block")
+                  and state_map[r].get("reviewed_sha") == head_sha for r in rubrics)
+    return [] if adverse else crashed
+
+
 def overall_label(states, halted=None):
     if any(s == "blocking_block" for s in states):
         label = "blocked"

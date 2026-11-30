@@ -7,9 +7,12 @@
 import argparse, json, os, pathlib, shutil, subprocess, sys, tempfile
 
 from . import config, engine, post, render, reviewers, state, statements, workspace
-from .verdict import has_new_contest, newest_reply_id, overall_label, posts_review_thread, state_of
+from .verdict import (crashes_deciding, has_new_contest, newest_reply_id, overall_label,
+                      posts_review_thread, state_of)
 
 PROVIDERS_DOWN_EXIT = 3
+# Some rubric crashed and no adverse verdict at this head outweighs it: nothing is posted.
+REVIEWER_CRASHED_EXIT = 4
 
 
 def die(msg):
@@ -176,6 +179,7 @@ def publish_scoreboard(units, ws, state_map, ran, contested, overall, board_id):
     failures = []
     roots = [c for c in (post.gh_paginate(f"/repos/{ws.repo}/pulls/{ws.pr}/comments?per_page=100")
                          or []) if c.get("in_reply_to_id") is None]
+    threads = post.review_thread_states(ws.repo, ws.pr)
     fallback = ws.changed[0] if ws.changed else ""
     for r in units:
         cf = state_map.get(r)
@@ -186,9 +190,9 @@ def publish_scoreboard(units, ws, state_map, ran, contested, overall, board_id):
         if posts_review_thread(s) and r in ran and fallback:
             path = state.pick_anchor(cf, fallback, set(ws.changed))
             post.upsert_thread(ws.repo, ws.pr, ws.head, cf, render.render_thread(cf, ws), path, me,
-                               roots, failures)
+                               roots, failures, threads)
         elif s == "green" and thread.get("comment_id") and not thread.get("resolved"):
-            post.resolve_thread(ws.repo, ws.pr, thread["comment_id"])
+            post.resolve_thread(ws.repo, ws.pr, thread["comment_id"], threads)
             thread["resolved"] = True
         if r in contested and cf.get("author_replies"):
             root = max(cf["author_replies"], key=lambda x: x["id"])["root_id"]
@@ -327,6 +331,7 @@ def main(argv=None):
             state_map[r]["last_reply_seen"] = newest_reply_id(state_map[r])
 
         overall = overall_label([state_of(state_map.get(r), ws.head) for r in units], halted)
+        withheld = crashes_deciding(units, state_map, ws.head)
         if a.json_out:
             try:
                 write_json_report(a.json_out, render.render_json_report(
@@ -338,15 +343,15 @@ def main(argv=None):
             print(body)
             for c in comments:
                 print(f"\n--- inline {c['path']}:{c['line']}\n{c['body']}")
-            posted = publish_core(a, repo, ws, body, comments, overall)
+            posted = False if withheld else publish_core(a, repo, ws, body, comments, overall)
         else:
             print(render.render_scoreboard(units, state_map, ws, overall, {}))
             for r in units:
                 cf = state_map.get(r)
                 if cf and posts_review_thread(state_of(cf, ws.head)):
                     print("\n---\n" + render.render_thread(cf, ws))
-            posted = a.post
-            if a.post:
+            posted = a.post and not withheld
+            if posted:
                 failures, board_id = publish_scoreboard(units, ws, state_map, ran, contested,
                                                         overall, board_id)
                 if failures:
@@ -354,8 +359,18 @@ def main(argv=None):
                 print(f"\nposted the scoreboard to {repo}#{a.pr}: "
                       f"https://github.com/{repo}/pull/{a.pr}#issuecomment-{board_id}",
                       file=sys.stderr)
-            elif not ran:
+            elif not ran and not withheld:
                 print("\nnothing to re-run at this head", file=sys.stderr)
+        if withheld:
+            # Last line, so a driving agent reads the cause from the tail of the log.
+            kinds = {}
+            for r in withheld:
+                kinds.setdefault(state_map[r].get("error_kind") or "unknown_error", []).append(r)
+            detail = "; ".join(f"{k}: {', '.join(rs)}" for k, rs in sorted(kinds.items()))
+            print(f"\nreview withheld: the reviewer crashed on {len(withheld)} rubric(s) ({detail}) "
+                  "and no other rubric requests changes, so the outcome would be decided by "
+                  "crashes; nothing posted. Re-run to retry them.", file=sys.stderr)
+            return REVIEWER_CRASHED_EXIT
         if not posted and not (a.post or a.post_unless_approved):
             print("\n(dry run: nothing posted; pass --post to publish)", file=sys.stderr)
         return 0

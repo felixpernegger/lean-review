@@ -44,3 +44,17 @@ def test_scores_are_validated_not_required():
     assert v["verdict"] == "request_changes" and (v["confidence"], v["importance"]) == (None, None)
     v = extract_verdict(f'{M}\n{{"verdict": "request_changes"}}', M)
     assert (v["confidence"], v["importance"]) == (None, None)
+
+
+def test_crashes_decide_only_without_an_adverse_verdict_here():
+    from lean_review.verdict import crashes_deciding
+    H = "h" * 40
+    ok = {"verdict": "approve", "approved_sha": H, "reviewed_sha": H}
+    err = {"verdict": "error", "reviewed_sha": H}
+    assert crashes_deciding(["a", "b"], {"a": ok, "b": ok}, H) == []
+    assert crashes_deciding(["a", "b", "c"], {"a": ok, "b": err, "c": dict(err)}, H) == ["b", "c"]
+    # a genuine request for changes on this head decides the outcome anyway
+    rc = {"verdict": "request_changes", "reviewed_sha": H}
+    assert crashes_deciding(["a", "b"], {"a": rc, "b": err}, H) == []
+    # one judged on an earlier head does not
+    assert crashes_deciding(["a", "b"], {"a": {**rc, "reviewed_sha": "o" * 40}, "b": err}, H) == ["b"]

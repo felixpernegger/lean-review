@@ -60,3 +60,28 @@ def test_find_own_review_matches_head_and_author(monkeypatch):
     assert post.find_own_review("o/r", 1, "h", "me") == "u-mine"
     assert post.find_own_review("o/r", 1, "new", "me") is None
     assert post.find_own_review("o/r", 1, "h", "nobody") is None
+
+
+def _root(id_, login="me"):
+    return {"id": id_, "user": {"login": login}, "in_reply_to_id": None}
+
+
+def test_thread_root_is_edited_only_while_live(monkeypatch):
+    resolved = []
+    monkeypatch.setattr(post, "resolve_thread_id", resolved.append)
+    cf = lambda: {"rubric": "naming", "thread": {"comment_id": 5, "resolved": True}}
+    live = {5: {"thread_id": "T5", "resolved": False, "outdated": False}}
+    for threads, method in ((live, "PATCH"), (None, "PATCH"), ({}, "PATCH"),
+                            ({5: {**live[5], "resolved": True}}, "POST"),
+                            ({5: {**live[5], "outdated": True}}, "POST")):
+        gh = FakeGH()
+        monkeypatch.setattr(post, "gh_api", gh)
+        c = cf()
+        post.upsert_thread("o/r", 7, "h", c, "B", "F.lean", "me", [_root(5)], [], threads)
+        assert [x[0] for x in gh.calls] == [method], threads
+        assert c["thread"] == {"comment_id": 99, "url": "u"}
+    assert resolved == ["T5"]          # only the outdated, still unresolved old root
+    gh = FakeGH()                       # another login's root is never edited
+    monkeypatch.setattr(post, "gh_api", gh)
+    post.upsert_thread("o/r", 7, "h", cf(), "B", "F.lean", "me", [_root(5, "mallory")], [], live)
+    assert [x[0] for x in gh.calls] == ["POST"] and resolved == ["T5"]

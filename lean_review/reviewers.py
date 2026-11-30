@@ -330,8 +330,10 @@ def claude_input(prompt, cache=True):
 
 
 def _stream_result(stdout):
-    """The terminal `result` event of a stream-json run, or None. Malformed lines are skipped."""
-    result = None
+    """`(result, denied)`: the terminal `result` event of a stream-json run (or None) and how many
+    tool calls the CLI refused. Malformed lines are skipped. A refusal is counted, never read
+    further: its message names the refused command, which is the reviewer's input, not ours."""
+    result, denied = None, 0
     for line in stdout.splitlines():
         line = line.strip()
         if not line.startswith("{"):
@@ -340,9 +342,16 @@ def _stream_result(stdout):
             ev = json.loads(line)
         except ValueError:
             continue
-        if isinstance(ev, dict) and ev.get("type") == "result":
+        if not isinstance(ev, dict):
+            continue
+        if ev.get("type") == "result":
             result = ev
-    return result
+        elif ev.get("type") == "system" and ev.get("subtype") == "permission_denied":
+            denied += 1
+    # The terminal event lists the refused calls too; take the larger count, so a CLI that reports
+    # denials in only one of the two places is still seen.
+    refusals = (result or {}).get("permission_denials")
+    return result, max(denied, len(refusals) if isinstance(refusals, list) else 0)
 
 
 def run_claude(prompt, cwd, model, env):
@@ -357,7 +366,9 @@ def run_claude(prompt, cwd, model, env):
            cwd=cwd, env={**env, "CLAUDE_CODE_PROMPT_CACHE_TTL": CLAUDE_CACHE_TTL},
            stdin_text=claude_input(prompt, cache))
     out = {"returncode": r.returncode, "raw_stderr": r.stderr[-3000:]}
-    d = _stream_result(r.stdout)
+    d, denied = _stream_result(r.stdout)
+    if denied:
+        out["denied_calls"] = denied
     if d is None:
         # Not the raw stream: its tail holds the files the reviewer read, not a diagnosis. A line
         # that is not an event is the CLI's own output (model text only ever travels inside one).
@@ -477,6 +488,8 @@ def error_kind(res):
     if res.get("error_status") == 429:
         return "rate_limited"
     # Structured facts the CLI reported about its own run, for failures no message names.
+    if res.get("denied_calls"):
+        return "tool_denied"  # the reviewer reached for a tool outside the read-only set
     subtype = res.get("error_subtype")
     if subtype == "error_max_turns":
         return "max_turns"
