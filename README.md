@@ -40,7 +40,8 @@ You need:
 - the GitHub CLI `gh`, logged in (`gh auth login`)
 - at least one reviewer CLI, logged in to a subscription:
   [`claude`](https://docs.anthropic.com/en/docs/claude-code) (Claude Code 2.1.280 or newer) or
-  [`codex`](https://www.npmjs.com/package/@openai/codex)
+  [`codex`](https://www.npmjs.com/package/@openai/codex). Alternatively, a command of your own
+  can act as the reviewer (see [Driving it from another tool](#driving-it-from-another-tool))
 
 ```bash
 uv tool install git+https://github.com/felixpernegger/lean-review
@@ -73,6 +74,7 @@ The flags you are most likely to want:
 | `--rubrics a,b` | run only these rubrics |
 | `--reviewer claude` | use only this reviewer. By default each rubric goes to `claude` or `codex` at random, whichever are installed |
 | `--no-mathlib` | skip the Mathlib download. Faster, but `reuse` and `naming` cannot search Mathlib |
+| `--mathlib-dir PATH` | reuse a local Mathlib checkout instead of downloading, when it is at the revision the project pins |
 | `--mode scoreboard` | see below |
 
 `lean-review --help` lists the rest, and [AGENTS.md](AGENTS.md#all-flags) explains them.
@@ -85,6 +87,19 @@ in its thread.
 If a run produces no verdict, the error output names the cause, usually a reviewer CLI that is
 logged out, outdated or out of quota. [AGENTS.md](AGENTS.md#step-4-read-the-result) lists each
 message with its fix.
+
+## Driving it from another tool
+
+A few flags exist for running lean-review inside a larger pipeline:
+
+| flag | effect |
+|---|---|
+| `--reviewer custom --custom-cmd CMD` | use your own command as the reviewer: it gets the prompt on stdin and prints its answer on stdout. `--custom-model` and `--custom-env` pass it a model id and chosen environment variables |
+| `--json-out PATH` | also write the result as JSON: verdicts, scores and findings per rubric, the changed declarations and the fetched sources |
+| `--work-dir PATH` | create the temporary workspace under `PATH` |
+
+A custom reviewer is never chosen at random; it runs only when `--reviewer` names it.
+[AGENTS.md](AGENTS.md#all-flags) describes the environment it runs in.
 
 ## Configuring a project
 
@@ -135,7 +150,8 @@ The [profile's README](lean_review/profiles/formal-conjectures/README.md) has th
 
 The PR is treated as attacker-controlled, and any reviewer may have been prompt-injected by it.
 So reviewers get read-only tools and a throwaway home directory holding nothing but their own
-login, and a verdict planted in the PR is ignored. [SECURITY.md](SECURITY.md) has the full model
+login, and a verdict planted in the PR is ignored. A custom reviewer command gets the same
+throwaway home and a minimal environment, but restricting its tools is up to you. [SECURITY.md](SECURITY.md) has the full model
 and the remaining risks.
 
 ## Cost
