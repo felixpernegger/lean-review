@@ -39,7 +39,8 @@ class Config:
     mode: str = "core"
     rubrics: list = dataclasses.field(default_factory=lambda: list(DEFAULT_RUBRICS))
     mathlib: bool = True
-    # Fetch the sources the PR cites (erdosproblems.com, arXiv, OEIS, Wikipedia) into the checkout.
+    # Fetch cited sources from fixed math hosts (erdosproblems.com, arXiv, OEIS, Wikipedia, OQP,
+    # MathOverflow/Math.SE, Claymath, MathWorld, bbchallenge wiki) into the checkout.
     sources: bool = False
     ci_check: str = "build"
     profile: str = ""

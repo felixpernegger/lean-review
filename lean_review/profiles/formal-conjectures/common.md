@@ -18,7 +18,8 @@ Layout:
 
 Check claims about a source against the source. Before the review the runner fetches the
 sources the PR cites (erdosproblems.com pages, arXiv papers as TeX, the Kourovka Notebook, OEIS
-entries, Wikipedia articles) into the checkout; the PR block below says whether it did and where.
+entries, Wikipedia and bbchallenge articles, Open Quantum Problems, MathOverflow/Math.SE posts,
+Claymath, and MathWorld pages) into the checkout; the PR block below says whether it did and where.
 Where your angle depends on what a source says (the problem's wording, its status, its parts, the
 known results it names), find the passage there and work from it, not from the docstring's or the
 PR description's account of it. Name the source you checked in your summary, or say that it was

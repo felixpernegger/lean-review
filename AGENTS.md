@@ -287,7 +287,7 @@ mode        = "core"           # or "scoreboard"
 rubrics     = ["correctness", "reuse", "attribution", "api-design", "generality",
                "placement", "naming", "documentation", "proof-quality"]
 mathlib     = true
-sources     = false            # fetch the sources the PR cites (erdosproblems.com, arXiv, OEIS, Wikipedia)
+sources     = false            # fetch cited sources from fixed math hosts (erdosproblems.com, arXiv, OEIS, Wikipedia, OQP, MathOverflow/Math.SE, Claymath, MathWorld, bbchallenge)
 ci_check    = "build"          # if this check passed on the head, reviewers are told the build is green
 profile     = ""               # optional: a built-in profile laid beneath this file, e.g. "formal-conjectures"
 full_checks = 6                # profiles with per-statement rubrics: most statements reviewed in full
