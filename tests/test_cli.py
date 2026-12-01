@@ -221,6 +221,8 @@ def test_cli_main_withholds_a_review_decided_by_crashes(tmp_path, monkeypatch, c
 
     real_which = shutil.which
     monkeypatch.setattr(cli.shutil, "which", lambda t: sys.executable if t in ("git", "gh") else real_which(t))
+    # The run needs an installed reviewer to start, and the machine that runs the tests may have none.
+    monkeypatch.setattr(reviewers, "available", lambda: ["claude"])
     monkeypatch.setattr(workspace, "pr_refs", lambda r, p: ("a" * 40, "b" * 40))
     monkeypatch.setattr(config, "_gh_contents", lambda *a: None)
 
