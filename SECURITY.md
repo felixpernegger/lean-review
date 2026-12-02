@@ -43,8 +43,9 @@ stealing and no way to publish or approve on its own authority.
   escaping symlinks are removed.
 - **Cited sources are fetched by the runner, never from a URL the PR wrote.** With `sources`
   on (the formal-conjectures profile), the runner keeps only an identifier from each citation (an
-  Erdős problem number, an arXiv id, an OEIS A-number, a Wikipedia title) and builds the HTTPS URL
-  on a fixed host itself, so a PR cannot point it at an internal address. Downloads are capped in
+  Erdős problem number, an arXiv id, an OEIS A-number, a Wikipedia or bbchallenge title, an OQP or
+  Claymath slug, a MathOverflow / Math.SE post id, or a MathWorld page name) and builds the HTTPS
+  URL on a fixed host itself, so a PR cannot point it at an internal address. Downloads are capped in
   size; an arXiv archive is read in memory and only its text members are written, flattened into
   one folder. The fetched text is staged as untrusted data, like the PR, and is removed from the
   blind stages' copies of the checkout.

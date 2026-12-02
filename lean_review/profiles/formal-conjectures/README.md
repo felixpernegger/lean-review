@@ -63,10 +63,15 @@ Reviewers have no network access, so they cannot open the sources a PR cites. Th
 | cited as | fetched |
 |---|---|
 | `erdosproblems.com/N`, or a file `ErdosProblems/N.lean` | the problem page as text, plus its entry (status, prize, tags) in the [erdosproblems database](https://github.com/teorth/erdosproblems) |
-| an arXiv link or `arXiv:ID`, or a file under `Arxiv/ID/` | the paper's TeX source, else arXiv's HTML rendering |
+| an arXiv link or `arXiv:ID`, or a file under `Arxiv/ID/`. An `ID` from before April 2007 has the form `math/0211159` | the paper's TeX source, else arXiv's HTML rendering |
 | a file under `Kourovka/` | the latest Kourovka Notebook (arXiv 1401.0300) as TeX |
 | `oeis.org/AN`, or a file `OEIS/N.lean` | the OEIS entry in its text format |
 | `en.wikipedia.org/wiki/TITLE` | the article's wikitext |
+| `oqp.iqoqi.oeaw.ac.at/NAME` | the Open Quantum Problems page as text, with the LaTeX of its formula images |
+| `mathoverflow.net/questions/N`, `/q/N` or `/a/N`, the same on `math.stackexchange.com`, or a file `Mathoverflow/N.lean` | from the Stack Exchange API, as text: the question and its five most voted answers, or the cited answer after its question |
+| `claymath.org/millennium/NAME` | the Clay Millennium Problem page as text |
+| `mathworld.wolfram.com/NAME.html` | the MathWorld entry as text, with the LaTeX of its formula images |
+| `wiki.bbchallenge.org/wiki/TITLE` | the page's wikitext, or that of the page it redirects to |
 
 Citations are looked for in the changed files and the PR description, up to 8 sources. The runner
 never requests a URL written in the PR: it keeps only the identifier and builds the URL on the

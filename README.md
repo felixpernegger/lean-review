@@ -142,7 +142,8 @@ catching misformalizations:
 `faithfulness` reads each statement three times. One agent sees only the Lean and writes down
 what it literally asserts, a second sees only the docstring and formalizes it independently, and
 a third compares the two with the PR. The sources a PR cites (erdosproblems.com, arXiv, OEIS,
-Wikipedia) are downloaded first, so statements are checked against the source's own text.
+Wikipedia, OQP, MathOverflow/Math.SE, Claymath, MathWorld, bbchallenge wiki) are downloaded first,
+so statements are checked against the source's own text.
 
 The [profile's README](lean_review/profiles/formal-conjectures/README.md) has the details.
 
