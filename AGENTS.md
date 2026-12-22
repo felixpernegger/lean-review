@@ -209,7 +209,7 @@ rubric.
 |---|---|---|
 | `cli_outdated` | the CLI is too old for the model | Ask the user to update it (`claude update`, or reinstall codex). |
 | `not_authenticated` | the CLI is logged out | Ask the user to log in (`claude`, then `/login`; or `codex login`). |
-| `model_unavailable` | the plan cannot use the default model (claude: `claude-opus-5-5`; codex: `gpt-6.1-sol`) | lean-review can't list a plan's models. If another reviewer covered the rubric, nothing is needed. Otherwise use `--reviewer` to pick one that works, or ask the user which model their plan offers and pass `--claude-model …` / `--codex-model …`. |
+| `model_unavailable` | the plan cannot use the default model (claude: `claude-opus-5-6`; codex: `gpt-6.1-sol`) | lean-review can't list a plan's models. If another reviewer covered the rubric, nothing is needed. Otherwise use `--reviewer` to pick one that works, or ask the user which model their plan offers and pass `--claude-model …` / `--codex-model …`. |
 | `quota_exhausted`, `rate_limited` | the subscription limit was hit | Wait, or use `--reviewer` to switch to another installed CLI. |
 | `tool_denied` | the reviewer tried a tool outside the read-only set (Read, Grep, Glob), and the CLI refused it | Retry that rubric once with `--rubrics <name>`. If it recurs, tell the user. |
 | `no_verdict`, `unknown_error`, `cli_error`, `unparseable_output`, `max_turns`, `execution_error` | the reviewer finished without the required verdict: it answered without one, the CLI failed without naming why, its output did not parse, or it stopped on its turn limit or an internal error | Retry that rubric once with `--rubrics <name>`. |
@@ -315,7 +315,7 @@ checks the author's report from Tau Ceti's PR template.
 | `--profile NAME` | `formal-conjectures`, or `default` for none. Default: the config's, else `formal-conjectures` when the PR's base has `FormalConjecturesUtil/` |
 | `--full-checks N` | formal-conjectures: how many main statements get the full three-session review (default 6); the rest get the cheaper variant review |
 | `--reviewer claude,codex,custom` | restrict the reviewers. By default each rubric goes to one of the installed `claude` and `codex`, chosen at random. `custom` runs only when named here, and needs `--custom-cmd` |
-| `--claude-model` | exact Claude model id; default `claude-opus-5-5` |
+| `--claude-model` | exact Claude model id; default `claude-opus-5-6` |
 | `--codex-model` | exact Codex model id; default `gpt-6.1-sol` |
 | `--custom-cmd CMD` | the command `--reviewer custom` runs: it gets the prompt on stdin, with the checkout as `cwd`, and prints the answer on stdout. See below |
 | `--custom-model MODEL` | optional model id, passed to `--custom-cmd` as `LEAN_REVIEW_MODEL` |

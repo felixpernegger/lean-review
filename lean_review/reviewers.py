@@ -15,7 +15,7 @@ from .config import RUBRICS_DIR, render_template
 PROVIDERS = ("claude", "codex", "custom")
 # Drawn when no --reviewer is given. custom needs --custom-cmd, so it is explicit-only.
 AUTO_PROVIDERS = ("claude", "codex")
-DEFAULT_MODELS = {"claude": "claude-opus-5-5", "codex": "gpt-6.1-sol", "custom": ""}
+DEFAULT_MODELS = {"claude": "claude-opus-5-6", "codex": "gpt-6.1-sol", "custom": ""}
 _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 # What the clean room sets for every reviewer (reviewer_env), and the prefix of what the engine sets
 # for a custom one. `--custom-env` may not name any of them: a forwarded variable adds to the clean
